@@ -38,7 +38,8 @@ Partí de `plantillas/delta4c.json`, elegí el ejemplo del stack y ajustalo:
 | Clave | Qué poner |
 | --- | --- |
 | `verificar` | Exactamente lo que el repo exige antes de "listo" (lint, typecheck, tests). Si AGENTS.md o CLAUDE.md ya lo define, esa lista |
-| `chequeoRapido` | Lint o formato de un solo archivo, menos de 10 s. Vacío si no se puede |
+| `requisitosCompuerta` | Si los tests necesitan un servicio (base, Redis): un comando rápido por servicio que falle cuando está apagado. Si no, no la pongas |
+| `chequeoRapido` | Lint o formato de un solo archivo, menos de 10 s. Corre sin shell: solo admite `&&`. Vacío si no se puede |
 | `verificarE2E` + `disparadoresE2E` | Si hay Playwright: la suite de journeys críticos y los globs de UI que la disparan. Si no hay, ofrecé `/delta4c-dev:e2e` para armarla |
 | `revisionObligatoria` | `{ "minLineas": 40 }` por defecto: sesiones que cambian 40 líneas o más no cierran sin `/delta4c-dev:revision` |
 | `protegidos` | Migraciones aplicadas, código generado, vendor |

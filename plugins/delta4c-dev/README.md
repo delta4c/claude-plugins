@@ -37,7 +37,7 @@ Después, una vez por máquina: `/delta4c-dev:configurar-maquina`. Y en cada rep
 | `compuerta` | Fin de cada turno | Si cambió código: `verificar` → `verificarE2E` (si se tocaron `disparadoresE2E`) → revisión registrada (si `revisionObligatoria` y el cambio es grande). Si algo falta, Claude no puede terminar | Con cualquiera de esas claves |
 | `acotar-tests` | Antes de Bash | Recorta la salida de tests a las últimas N líneas, conservando el código de salida | Con `acotarSalidaTests` |
 
-La compuerta no corre si no cambió código (cambios solo en `*.md` o `docs/` no cuentan), no repite una verificación ya verde y suelta tras 3 intentos fallidos avisando que el trabajo **no** quedó verificado. Para saltearla una vez: `DELTA4C_SIN_COMPUERTA=1 claude`.
+La compuerta no corre si no cambió código (ver [Qué no cuenta como código](#qué-no-cuenta-como-código)), no repite una verificación ya verde y suelta tras 3 intentos fallidos avisando que el trabajo **no** quedó verificado. Si falta algo del entorno declarado en `requisitosCompuerta`, no verifica ni bloquea: avisa «NO verificado: falta …» y vuelve a intentar en el próximo turno. Para saltearla una vez: `DELTA4C_SIN_COMPUERTA=1 claude`.
 
 ### Skills
 
@@ -66,6 +66,7 @@ La compuerta no corre si no cambió código (cambios solo en `*.md` o `docs/` no
 ```json
 {
   "verificar": ["pnpm run lint", "pnpm typecheck", "pnpm test"],
+  "requisitosCompuerta": ["docker compose exec -T db pg_isready -q"],
   "chequeoRapido": [
     { "extensiones": ["ts", "tsx", "json", "css"], "comando": "pnpm exec biome check --no-errors-on-unmatched {archivo}" }
   ],
@@ -73,7 +74,7 @@ La compuerta no corre si no cambió código (cambios solo en `*.md` o `docs/` no
   "disparadoresE2E": ["src/app/**", "**/*.tsx"],
   "revisionObligatoria": { "minLineas": 40 },
   "protegidos": ["prisma/migrations/**"],
-  "ignorarEnCompuerta": ["**/*.md", "docs/**"],
+  "ignorarEnCompuerta": ["disenio/**"],
   "acotarSalidaTests": false
 }
 ```
@@ -81,17 +82,45 @@ La compuerta no corre si no cambió código (cambios solo en `*.md` o `docs/` no
 | Clave | Tipo | Default | Qué hace |
 | --- | --- | --- | --- |
 | `verificar` | comandos | ninguno | Tiene que pasar antes de terminar un turno con cambios de código |
+| `requisitosCompuerta` | comandos | ninguno | Chequeos rápidos del entorno (15 s como máximo cada uno), antes de `verificar` y `verificarE2E`. Si alguno falla, no se verifica ni se bloquea: avisa qué falta |
 | `verificarE2E` | comandos | ninguno | Corre después de `verificar` si los cambios tocan `disparadoresE2E` |
 | `disparadoresE2E` | globs | todos | Qué archivos disparan los e2e |
 | `revisionObligatoria` | `true` o `{ "minLineas": n }` | apagada | Cambios de `n` líneas o más (40 con `true`) exigen `/revision` registrada |
-| `chequeoRapido` | `{extensiones, comando, timeoutSegundos?}[]` | ninguno | Chequeo de un archivo; `{archivo}` se reemplaza por la ruta |
+| `chequeoRapido` | `{extensiones, comando, timeoutSegundos?}[]` | ninguno | Chequeo de un archivo; `{archivo}` se reemplaza por la ruta. Corre [sin shell](#chequeorapido-corre-sin-shell) |
 | `protegidos` | globs | ninguno | Archivos que los agentes no editan. `*` no cruza `/`, `**` sí |
-| `ignorarEnCompuerta` | globs | `["**/*.md", "docs/**"]` | Cambios que no disparan la compuerta |
+| `ignorarEnCompuerta` | globs | ninguno | Cambios que no disparan la compuerta, además de los que [nunca cuentan](#qué-no-cuenta-como-código) |
 | `acotarSalidaTests` | `false`, `true` o número | `false` | Recorta la salida de tests (120 líneas con `true`) |
 | `reintentosCompuerta` | número | 3 | Bloqueos seguidos antes de soltar con aviso |
 | `timeoutCompuertaSegundos` | número | 900 | Tope por comando |
 
 `.claude/delta4c.local.json` (gitignoreado) pisa claves en tu máquina.
+
+### Qué no cuenta como código
+
+Nunca disparan la compuerta ni suman líneas para la revisión obligatoria:
+
+- `**/*.md` y `docs/**`
+- `**/.claude/launch.json` y `**/.claude/settings.local.json` (configuración personal de Claude)
+
+`ignorarEnCompuerta` se **suma** a esa lista; hasta la 0.2.0 la reemplazaba. El resto de `.claude/` sí cuenta: `delta4c.json`, `settings.json` y los hooks propios cambian lo que se exige o lo que se ejecuta.
+
+### Requisitos del entorno
+
+Sin `requisitosCompuerta`, una base apagada se ve igual que un test roto y la compuerta bloquea. Con un requisito por cada servicio que necesitan los tests, la compuerta distingue los dos casos. Si el entorno está y los tests fallan, bloquea como siempre.
+
+Cualquier comando que salga con 0 cuando el servicio responde sirve. Para un puerto, sin instalar nada y en cualquier sistema:
+
+```json
+"requisitosCompuerta": [
+  "node -e \"require('net').connect(5432,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))\""
+]
+```
+
+El aviso muestra el comando tal cual; un script con nombre claro (`node scripts/base-prendida.mjs`) se lee mejor.
+
+### `chequeoRapido` corre sin shell
+
+La ruta del archivo llega como un solo argumento, así que un nombre con `&` o `;` no se ejecuta, y el mismo comando sirve en macOS, Linux y Windows. Se pueden usar comillas simples o dobles y encadenar con `&&`. Las tuberías, redirecciones y variables (`|`, `||`, `;`, `>`, `$VAR`) fuera de comillas dan un error de configuración: para eso, poné el comando en un script.
 
 ## Desarrollo
 

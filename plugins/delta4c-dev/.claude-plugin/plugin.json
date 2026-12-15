@@ -1,7 +1,7 @@
 {
   "name": "delta4c-dev",
   "displayName": "Delta 4C · Desarrollo",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Estándar de desarrollo de Delta 4C: arquitectura y ADRs, flujo de feature (spec → plan → TDD → revisión → e2e → PR), revisores en contexto limpio, compuerta de verificación, e2e y revisión obligatoria, estándares de UI y API, protección de secretos y configuración eficiente en tokens. Incluye Superpowers.",
   "author": {
     "name": "Delta 4C",
