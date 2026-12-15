@@ -2,6 +2,7 @@
 //   1. no pasa `verificar` (lint, typecheck, tests);
 //   2. no pasa `verificarE2E`, cuando los cambios tocan algún glob de `disparadoresE2E`;
 //   3. no se corrió /delta4c-dev:revision, cuando `revisionObligatoria` está activa y el cambio es grande.
+// Si falta un requisito del entorno (`requisitosCompuerta`), no verifica ni bloquea: avisa que quedó sin verificar.
 // Todo se configura en .claude/delta4c.json (ver README). Sin configuración no hace nada.
 // Modo "inicio" (SessionStart) guarda cómo estaba el repo; modo "fin" (Stop) evalúa.
 // Para saltearla una vez, una persona exporta DELTA4C_SIN_COMPUERTA=1.
@@ -36,6 +37,7 @@ const lista = (valor) => (Array.isArray(valor) ? valor.filter(Boolean) : []);
 const verificar = lista(config.verificar);
 const verificarE2E = lista(config.verificarE2E);
 const disparadoresE2E = lista(config.disparadoresE2E);
+const requisitos = lista(config.requisitosCompuerta);
 const revision = config.revisionObligatoria;
 const minLineasRevision = revision === true ? 40 : Number(revision?.minLineas) || (revision ? 40 : 0);
 
@@ -106,14 +108,36 @@ function correr(comandos, etapa) {
   }
 }
 
+function disparaE2E() {
+  if (verificarE2E.length === 0) return false;
+  if (disparadoresE2E.length === 0) return true;
+  const tocados = archivosCambiados(raiz, config, estado.baseHead);
+  return tocados.some((a) => disparadoresE2E.some((g) => coincideGlob(a, g)));
+}
+
+/** Requisitos del entorno que no se cumplen. Sin salida capturada, un proceso colgado no retiene a la compuerta. */
+function requisitosFaltantes() {
+  return requisitos.filter(
+    (comando) => spawnSync(comando, { cwd: raiz, shell: true, stdio: "ignore", timeout: 15_000 }).status !== 0,
+  );
+}
+
 // 1 y 2. Verificación y e2e, una vez por estado del código.
 if (actual !== estado.ok) {
-  correr(verificar, "verificación");
-  if (verificarE2E.length > 0) {
-    const tocados = archivosCambiados(raiz, config, estado.baseHead);
-    const dispara = disparadoresE2E.length === 0 || tocados.some((a) => disparadoresE2E.some((g) => coincideGlob(a, g)));
-    if (dispara) correr(verificarE2E, "e2e");
+  const faltan = verificar.length > 0 || disparaE2E() ? requisitosFaltantes() : [];
+  if (faltan.length > 0) {
+    // No se guarda `ok`: el próximo fin de turno vuelve a intentar.
+    guardar({ bloqueos: 0 });
+    responder({
+      systemMessage:
+        `delta4c-dev: NO verificado: falta ${faltan.map((c) => `\`${c}\``).join(", ")}. ` +
+        "La compuerta no corrió la verificación porque el entorno no está listo" +
+        (minLineasRevision ? ", y tampoco controló la revisión obligatoria" : "") +
+        ". Levantá lo que falta; se vuelve a intentar al final del próximo turno.",
+    });
   }
+  correr(verificar, "verificación");
+  if (disparaE2E()) correr(verificarE2E, "e2e");
   guardar({ ok: actual });
 }
 

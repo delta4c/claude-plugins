@@ -1,7 +1,7 @@
 // Tests de los hooks: se ejecutan como los ejecuta Claude Code (JSON por stdin) sobre un repo git temporal.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -128,8 +128,12 @@ test("acotar-tests: reescribe solo comandos de test simples y conserva el exit c
 
 test("post-edicion: avisa a Claude cuando el chequeo del archivo falla", () => {
   const dir = repo({
-    chequeoRapido: [{ extensiones: ["ts"], comando: "grep -q 'any' {archivo} && echo 'no uses any' && exit 1 || exit 0" }],
+    chequeoRapido: [{ extensiones: ["ts"], comando: "node sin-any.mjs {archivo}" }],
   });
+  writeFileSync(
+    path.join(dir, "sin-any.mjs"),
+    "import { readFileSync } from 'node:fs';\nif (/any/.test(readFileSync(process.argv[2], 'utf8'))) { console.log('no uses any'); process.exit(1); }\n",
+  );
   writeFileSync(path.join(dir, "malo.ts"), "let x: any = 1;\n");
   writeFileSync(path.join(dir, "bueno.ts"), "let x = 1;\n");
   writeFileSync(path.join(dir, "notas.md"), "any\n");
@@ -149,6 +153,57 @@ test("post-edicion: rutas con espacios y comillas llegan como un solo argumento"
   writeFileSync(path.join(dir, nombre), "ok\n");
   const r = correr("post-edicion.mjs", { cwd: dir, tool_name: "Write", tool_input: { file_path: path.join(dir, nombre) } });
   assert.equal(r.codigo, 0, r.stderr);
+});
+
+/** Repo con un chequeo que anota sus argumentos, uno por línea JSON, en args.txt. */
+function repoQueAnotaArgs(comando) {
+  const dir = repo({ chequeoRapido: [{ comando }] });
+  writeFileSync(path.join(dir, "anotar.mjs"), "import fs from 'node:fs';\nfs.appendFileSync('args.txt', JSON.stringify(process.argv.slice(2)) + '\\n');\n");
+  const editar = (nombre) => {
+    writeFileSync(path.join(dir, nombre), "x");
+    const r = correr("post-edicion.mjs", { cwd: dir, tool_name: "Write", tool_input: { file_path: path.join(dir, nombre) } });
+    const args = existsSync(path.join(dir, "args.txt")) ? readFileSync(path.join(dir, "args.txt"), "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [];
+    return { r, args };
+  };
+  return { dir, editar };
+}
+
+// Válidos también en Windows, donde un nombre no puede llevar | < > " ? *
+const NOMBRE_HOSTIL = "a&mkdir pwned&$(mkdir pwned2);%PATH%^!'b$&.ts";
+
+test("post-edicion: un nombre de archivo con metacaracteres no se ejecuta", () => {
+  const { dir, editar } = repoQueAnotaArgs("node anotar.mjs --regla 'con espacio' {archivo}");
+  const { r, args } = editar(NOMBRE_HOSTIL);
+  assert.equal(existsSync(path.join(dir, "pwned")), false, "ejecutó parte del nombre");
+  assert.equal(existsSync(path.join(dir, "pwned2")), false, "ejecutó parte del nombre");
+  assert.equal(r.codigo, 0, r.stderr);
+  assert.deepEqual(args, [["--regla", "con espacio", NOMBRE_HOSTIL]]);
+});
+
+test("post-edicion: en Windows, tampoco a través de un lanzador .cmd (pnpm, npx)", { skip: process.platform !== "win32" }, () => {
+  // Una comilla suelta en un argumento previo no puede desarmar el escapado del nombre.
+  const { dir, editar } = repoQueAnotaArgs(`./lanzador --regla 'una " suelta' {archivo}`);
+  writeFileSync(path.join(dir, "lanzador.cmd"), '@echo off\r\nnode "%~dp0anotar.mjs" %*\r\n');
+  const { r, args } = editar(NOMBRE_HOSTIL);
+  assert.equal(existsSync(path.join(dir, "pwned")), false, "ejecutó parte del nombre");
+  assert.equal(r.codigo, 0, r.stderr);
+  assert.deepEqual(args, [["--regla", 'una " suelta', NOMBRE_HOSTIL]]);
+});
+
+test("post-edicion: && encadena y corta en la primera falla; otros operadores se rechazan con aviso", () => {
+  const encadena = repoQueAnotaArgs("node anotar.mjs uno {archivo} && node anotar.mjs dos {archivo}").editar("a.ts");
+  assert.equal(encadena.r.codigo, 0, encadena.r.stderr);
+  assert.deepEqual(encadena.args, [["uno", "a.ts"], ["dos", "a.ts"]]);
+
+  const corta = repoQueAnotaArgs("node -e 'process.exit(4)' && node anotar.mjs dos").editar("a.ts");
+  assert.equal(corta.r.codigo, 2);
+  assert.match(corta.r.stderr, /exit 4/);
+  assert.deepEqual(corta.args, []);
+
+  const tuberia = repoQueAnotaArgs("node anotar.mjs {archivo} | cat").editar("a.ts");
+  assert.equal(tuberia.r.codigo, 2);
+  assert.match(tuberia.r.stderr, /chequeoRapido.*sin shell/);
+  assert.deepEqual(tuberia.args, [], "no corre a medias");
 });
 
 // ---------- compuerta ----------
@@ -271,6 +326,95 @@ test("revisión obligatoria: funciona sin `verificar` y la verificación fallida
   const ambas = sesion({ verificar: ["exit 1"], revisionObligatoria: true }, "r3");
   writeFileSync(path.join(ambas.dir, "a.ts"), Array.from({ length: 50 }, () => "x").join("\n"));
   assert.match(correr("compuerta.mjs", ambas.base, ["fin"], ambas.env).stderr, /Compuerta \(verificación\)/);
+});
+
+// ---------- v0.2.1: qué cuenta como código para la compuerta ----------
+
+test("compuerta: la configuración local de Claude no la dispara", () => {
+  const { dir, env, base } = sesion({ verificar: ["exit 1"] }, "c1");
+  for (const carpeta of [dir, path.join(dir, "apps", "web")]) {
+    mkdirSync(path.join(carpeta, ".claude"), { recursive: true });
+    writeFileSync(path.join(carpeta, ".claude", "launch.json"), "{}");
+    writeFileSync(path.join(carpeta, ".claude", "settings.local.json"), "{}");
+  }
+  const r = correr("compuerta.mjs", base, ["fin"], env);
+  assert.equal(r.codigo, 0, r.stderr);
+});
+
+test("compuerta: el resto de .claude/ (compuerta, permisos, hooks) sigue contando", () => {
+  for (const archivo of ["delta4c.local.json", "settings.json", "hooks/propio.mjs"]) {
+    const { dir, env, base } = sesion({ verificar: ["exit 1"] }, "c2");
+    mkdirSync(path.join(dir, ".claude", "hooks"), { recursive: true });
+    writeFileSync(path.join(dir, ".claude", archivo), "{}");
+    assert.equal(correr("compuerta.mjs", base, ["fin"], env).codigo, 2, archivo);
+  }
+});
+
+test("compuerta: ignorarEnCompuerta se suma a los defaults", () => {
+  const { dir, env, base } = sesion({ verificar: ["exit 1"], ignorarEnCompuerta: ["disenio/**"] }, "c3");
+  for (const carpeta of ["disenio", "docs"]) mkdirSync(path.join(dir, carpeta));
+  writeFileSync(path.join(dir, "disenio", "logo.svg"), "x");
+  writeFileSync(path.join(dir, "docs", "plan.txt"), "x");
+  writeFileSync(path.join(dir, "NOTAS.md"), "x");
+  writeFileSync(path.join(dir, ".claude", "launch.json"), "{}");
+  const r = correr("compuerta.mjs", base, ["fin"], env);
+  assert.equal(r.codigo, 0, r.stderr);
+  writeFileSync(path.join(dir, "a.ts"), "x");
+  assert.equal(correr("compuerta.mjs", base, ["fin"], env).codigo, 2, "el código sigue contando");
+});
+
+// ---------- v0.2.1: requisitos del entorno ----------
+
+/** Verificación que deja rastro en la carpeta de datos (fuera del repo, para no cambiar la huella) y falla. */
+function verificacionQueFalla() {
+  const rastro = path.join(mkdtempSync(path.join(os.tmpdir(), "d4c-rastro-")), "corrio.txt").replaceAll("\\", "/");
+  return { rastro, comando: `node -e "require('fs').writeFileSync('${rastro}', 'x'); process.exit(1)"` };
+}
+
+test("requisitosCompuerta: si falta uno, no verifica ni bloquea y avisa que NO quedó verificado", () => {
+  const { rastro, comando } = verificacionQueFalla();
+  const { dir, env, base } = sesion({ verificar: [comando], requisitosCompuerta: ["exit 0", "exit 3"] }, "q1");
+  assert.equal(correr("compuerta.mjs", base, ["fin"], env).json, null, "sin cambios no avisa");
+  writeFileSync(path.join(dir, "a.ts"), "x");
+  for (const vez of ["primera", "segunda"]) {
+    const r = correr("compuerta.mjs", base, ["fin"], env);
+    assert.equal(r.codigo, 0, r.stderr);
+    assert.match(r.json?.systemMessage ?? "", /NO verificado: falta `exit 3`/, `${vez} vez: no se da por verificado`);
+  }
+  assert.equal(existsSync(rastro), false, "la verificación no corre");
+});
+
+test("requisitosCompuerta: con el entorno listo, los tests que fallan siguen bloqueando", () => {
+  const { rastro, comando } = verificacionQueFalla();
+  const { dir, env, base } = sesion({ verificar: [comando], requisitosCompuerta: ["exit 0"] }, "q2");
+  writeFileSync(path.join(dir, "a.ts"), "x");
+  const r = correr("compuerta.mjs", base, ["fin"], env);
+  assert.equal(r.codigo, 2);
+  assert.match(r.stderr, /Compuerta \(verificación\)/);
+  assert.equal(existsSync(rastro), true);
+});
+
+test("requisitosCompuerta: cuando el entorno vuelve, verifica lo que había quedado pendiente", () => {
+  const entorno = path.join(mkdtempSync(path.join(os.tmpdir(), "d4c-entorno-")), "base-prendida").replaceAll("\\", "/");
+  const requisito = `node -e "process.exit(require('fs').existsSync('${entorno}') ? 0 : 1)"`;
+  const { dir, env, base } = sesion({ verificar: ["exit 1"], requisitosCompuerta: [requisito] }, "q3");
+  writeFileSync(path.join(dir, "a.ts"), "x");
+  assert.equal(correr("compuerta.mjs", base, ["fin"], env).codigo, 0, "apagado");
+  writeFileSync(entorno, "");
+  assert.equal(correr("compuerta.mjs", base, ["fin"], env).codigo, 2, "prendido: verifica y bloquea");
+});
+
+test("requisitosCompuerta: cubre los e2e, y no se mira si no hay nada para correr", () => {
+  const config = { verificarE2E: ["exit 7"], disparadoresE2E: ["ui/**"], requisitosCompuerta: ["exit 3"], revisionObligatoria: { minLineas: 10 } };
+  const { dir, env, base } = sesion(config, "q4");
+  writeFileSync(path.join(dir, "logica.ts"), "x\n".repeat(30));
+  assert.match(correr("compuerta.mjs", base, ["fin"], env).stderr, /Compuerta \(revisión\)/, "sin e2e que correr, la revisión se exige igual");
+  mkdirSync(path.join(dir, "ui"));
+  writeFileSync(path.join(dir, "ui", "Boton.tsx"), "x");
+  const r = correr("compuerta.mjs", base, ["fin"], env);
+  assert.equal(r.codigo, 0, r.stderr);
+  assert.match(r.json.systemMessage, /NO verificado/);
+  assert.match(r.json.systemMessage, /revisión/, "avisa que la revisión tampoco se controló");
 });
 
 // ---------- status line ----------

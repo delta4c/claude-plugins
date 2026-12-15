@@ -10,7 +10,6 @@
     "disparadoresE2E": ["src/app/**", "src/components/**", "**/*.tsx", "**/*.css"],
     "revisionObligatoria": { "minLineas": 40 },
     "protegidos": ["prisma/migrations/**", "**/*.generated.ts"],
-    "ignorarEnCompuerta": ["**/*.md", "docs/**"],
     "acotarSalidaTests": false
   },
 

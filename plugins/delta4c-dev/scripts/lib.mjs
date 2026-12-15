@@ -71,11 +71,6 @@ export function coincideGlob(ruta, patron) {
   return new RegExp(`^${regex}$`).test(ruta);
 }
 
-/** Comillas simples seguras para sh. */
-export function citar(texto) {
-  return `'${String(texto).replace(/'/g, `'\\''`)}'`;
-}
-
 /** Últimas `n` líneas de un texto. */
 export function ultimasLineas(texto, n) {
   const lineas = String(texto).trimEnd().split("\n");
@@ -134,9 +129,15 @@ export function cabeza(raiz) {
   }
 }
 
+/**
+ * Lo que nunca cuenta como código. `ignorarEnCompuerta` se suma a esto, no lo reemplaza.
+ * De `.claude/` solo van los archivos personales: delta4c.json, settings.json y los hooks cambian lo que se exige o se ejecuta.
+ */
+const IGNORAR_SIEMPRE = ["**/*.md", "docs/**", "**/.claude/launch.json", "**/.claude/settings.local.json"];
+
 function exclusiones(config) {
-  const ignorar = Array.isArray(config.ignorarEnCompuerta) ? config.ignorarEnCompuerta : ["**/*.md", "docs/**"];
-  return ignorar.map((g) => `:(exclude,glob)${g}`);
+  const propias = Array.isArray(config.ignorarEnCompuerta) ? config.ignorarEnCompuerta : [];
+  return [...IGNORAR_SIEMPRE, ...propias].map((g) => `:(exclude,glob)${g}`);
 }
 
 function nuevos(raiz, config) {
